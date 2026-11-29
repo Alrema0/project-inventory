@@ -3,9 +3,11 @@ import { importWorkbook, templateColumns } from './excel-import.js?v=11';
 const q=s=>document.querySelector(s);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=value=>new Intl.NumberFormat('ar-SA',{maximumFractionDigits:2}).format(value);
-let drafts=[], submissions=[], activeReference=null, activeSubmission=null, busy=false, loaded=false;
+let drafts=[], current=null, shared={departmentName:'',phone:'',email:''}, submissions=[], activeReference=null, activeSubmission=null, busy=false, loaded=false;
 let importing=false;
 const contactKeys=['departmentName','phone','email'];
+const findDraft=uid=>current?.uid===uid?current:drafts.find(p=>p.uid===uid);
+const applyShared=()=>drafts.forEach(p=>contactKeys.forEach(k=>p[k]=shared[k]));
 const newDraft=()=>({uid:crypto.randomUUID(),...Object.fromEntries(Object.keys(labels).map(k=>[k,''])),status:'لم يبدأ',completionPercent:'0'});
 /* ضع رابط Apps Script Web App هنا */
 const SHEET_URL='https://script.google.com/macros/s/AKfycby7Q7QN4p-NkLffkCVVQ5SOKyqvQ6VRWexfvTf546pHxurC3inryqrXXSxTGwqrK4x6/exec';
@@ -44,7 +46,7 @@ window.deleteProject=async(ref,idx)=>{
   if(ref==='مسودة'){
     const named=drafts.filter(p=>p.projectName.trim());const target=named[idx];if(!target)return;
     if(!confirm(`حذف المشروع «${target.projectName}» من النموذج؟`))return;
-    drafts=drafts.filter(p=>p!==target);if(!drafts.length)drafts=[newDraft()];
+    drafts=drafts.filter(p=>p!==target);
     activeReference=null;drawDrafts();return;
   }
   const s=submissions.find(r=>r.reference===ref);if(!s||!s.records[idx])return;
@@ -103,7 +105,7 @@ function drawExtraNames(){
 }
 document.addEventListener('click',e=>{
   const card=e.target.closest('[data-draft]');if(!card||!q('#draft-projects').contains(card))return;
-  const draft=drafts.find(p=>p.uid===card.dataset.draft);if(!draft)return;
+  const draft=findDraft(card.dataset.draft);if(!draft)return;
   if(e.target.closest('[data-extra-add]')){
     draft.extras=[...(draft.extras||[]),{label:'',value:''}];activeReference=null;drawDrafts();
     const inputs=q(`[data-draft="${draft.uid}"]`).querySelectorAll('[data-extra-label]');inputs[inputs.length-1]?.focus();
@@ -113,7 +115,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('input',e=>{
   const el=e.target;const card=el.closest&&el.closest('[data-draft]');if(!card)return;
-  const draft=drafts.find(p=>p.uid===card.dataset.draft);if(!draft)return;
+  const draft=findDraft(card.dataset.draft);if(!draft)return;
   if(el.dataset.extraLabel!==undefined){draft.extras[Number(el.dataset.extraLabel)].label=el.value;changed();}
   else if(el.dataset.extraValue!==undefined){draft.extras[Number(el.dataset.extraValue)].value=el.value;changed();}
 });
@@ -132,11 +134,9 @@ function drawDrafts(){
     }
     return `<label class="${['description','notes','projectName'].includes(key)?'wide':''}" for="${id}">${label}${key==='notes'?' (اختياري)':''}${input}</label>`;
   };
-  q('#contact-fields').innerHTML=`<section class="panel census-card contact-card"><div class="census-card-head"><div><h2>بيانات الإدارة والتواصل</h2><p>بيانات مشتركة. تظهر بيانات المشاريع المختلفة في أقسامها أدناه.</p></div></div><div class="census-grid">${contactKeys.map(k=>field(k,drafts[0]?.[k]||'','contact')).join('')}</div></section>`;
-  q('#contact-fields').querySelectorAll('input').forEach(el=>el.oninput=()=>{
-    const previous=drafts[0][el.name];drafts.forEach((p,i)=>{if(i===0||p[el.name]===previous)p[el.name]=el.value;});q('#draft-projects').querySelectorAll(`[name="${el.name}"]`).forEach(input=>{input.value=drafts.find(p=>p.uid===input.closest('[data-draft]').dataset.draft)[el.name];});changed();
-  });
-  q('#draft-projects').innerHTML=drafts.map((p,i)=>`<section class="panel census-card" data-draft="${p.uid}"><div class="census-card-head"><h2>المشروع ${fmt(i+1)}</h2><button type="button" class="button secondary" data-remove="${p.uid}" ${drafts.length===1?'hidden':''}>حذف</button></div><div class="project-groups">${contactKeys.some(k=>p[k]!==drafts[0][k])?`<section class="project-field-group project-contact"><div class="project-group-heading"><div><h3>بيانات الإدارة والتواصل لهذا المشروع</h3><p>بيانات مستقلة كما وردت في الملف المرفق.</p></div></div><div class="census-grid group-fields">${contactKeys.map(k=>field(k,p[k]??'',p.uid)).join('')}</div></section>`:''}${[
+  q('#contact-fields').innerHTML=`<section class="panel census-card contact-card"><div class="census-card-head"><div><h2>بيانات الإدارة والتواصل</h2><p>بيانات مشتركة تُكتب مرة واحدة وتنطبق على جميع المشاريع.</p></div></div><div class="census-grid">${contactKeys.map(k=>field(k,shared[k]||'','contact')).join('')}</div></section>`;
+  q('#contact-fields').querySelectorAll('input').forEach(el=>el.oninput=()=>{shared[el.name]=el.value;applyShared();changed();});
+  q('#draft-projects').innerHTML=[current].map(p=>`<section class="panel census-card" data-draft="${p.uid}"><div class="census-card-head"><h2>بيانات المشروع</h2><span class="subtle-label">${drafts.length?`المشروع ${fmt(drafts.length+1)}`:'المشروع الأول'}</span></div><div class="project-groups">${[
     ['٠١','البيانات الأساسية',['projectName','projectType','projectManager','description'],'اسم المشروع ونوعه والمسؤول عنه والوصف المختصر.'],
     ['٠٢','الجدول الزمني والقيمة',['startDate','plannedEndDate','contractValue'],'تواريخ المشروع وقيمته التعاقدية بالريال السعودي.'],
     ['٠٣','الحالة ونسبة الإنجاز',['status','completionPercent','notes'],'الحالة الحالية ونسبة الإنجاز والملاحظات أو المعوقات.']
@@ -144,27 +144,36 @@ function drawDrafts(){
   drawExtraNames();
   q('#draft-projects').querySelectorAll('input,textarea,select').forEach(el=>el.addEventListener('input',()=>{
     if(!el.name)return;
-    const draft=drafts.find(p=>p.uid===el.closest('[data-draft]').dataset.draft);draft[el.name]=el.value;
+    const draft=findDraft(el.closest('[data-draft]').dataset.draft);draft[el.name]=el.value;
     if(el.name==='status'&&['مكتمل','لم يبدأ'].includes(el.value)){
       draft.completionPercent=el.value==='مكتمل'?100:0;
       el.closest('[data-draft]').querySelector('[name="completionPercent"]').value=draft.completionPercent;
     }
     changed();
   }));
-  q('#draft-projects').querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{drafts=drafts.filter(p=>p.uid!==b.dataset.remove);activeReference=null;drawDrafts();});
   syncReports();
 }
 function changed(){activeReference=null;showError('#census-errors','');showError('#send-error','');q('#send-projects').textContent='إرسال';syncReports();}
-q('#another-project').onclick=()=>{
-  const last=drafts.at(-1),draft=newDraft();
-  for(const key of contactKeys) draft[key]=last?.[key]||'';
-  drafts.push(draft);activeReference=null;drawDrafts();q(`[data-draft="${draft.uid}"] input`)?.focus();
-};
+function invalidIn(root){return [...root.querySelectorAll('input,select,textarea')].find(el=>!el.checkValidity());}
+function addCurrent(){
+  const bad=invalidIn(q('#contact-fields'))||invalidIn(q('#draft-projects'));
+  if(bad){bad.reportValidity();return false;}
+  const draft={...current,...shared};
+  const errors=projectErrors(draft);
+  if(errors.length){showError('#census-errors',errors.join('\n'));q('#census-errors').scrollIntoView({block:'center'});return false;}
+  drafts.push(draft);current=newDraft();activeReference=null;drawDrafts();
+  q('.projects-panel')?.scrollIntoView({behavior:'smooth',block:'start'});
+  return true;
+}
+const hasContent=p=>Object.keys(labels).some(k=>!contactKeys.includes(k)&&!['status','completionPercent'].includes(k)&&String(p[k]??'').trim())||(p.extras||[]).some(x=>x.label||x.value);
+q('#another-project').textContent='+ إضافة للقائمة';
+q('#another-project').onclick=()=>{if(!busy&&!importing&&!activeSubmission)addCurrent();};
+q('#census-form').noValidate=true;
 q('#census-form').onsubmit=e=>{e.preventDefault();q('#send-projects').click();};
 function resume(s){
   if(busy||importing)return;
   activeSubmission=s;activeReference=s.reference;
-  drafts=s.records.map(p=>({...p,uid:crypto.randomUUID()}));drawDrafts();
+  drafts=s.records.map(p=>({...p,uid:crypto.randomUUID()}));contactKeys.forEach(k=>shared[k]=s.records[0]?.[k]||'');current=newDraft();drawDrafts();
   q('#census-form').querySelectorAll('input,select,textarea,button').forEach(el=>el.disabled=true);
   q('#send-projects').disabled=false;q('#send-projects').hidden=false;
   q('#send-projects').textContent='إرسال المتبقي';q('#success-view').hidden=true;
@@ -173,7 +182,7 @@ function resume(s){
   showError('#send-error','');q('#submission-controls').scrollIntoView({block:'center'});
 }
 q('#new-census').onclick=()=>{
-  activeSubmission=null;activeReference=null;drafts=[newDraft()];
+  activeSubmission=null;activeReference=null;drafts=[];current=newDraft();shared={departmentName:'',phone:'',email:''};
   q('#success-view').hidden=true;q('#send-projects').hidden=false;
   q('#send-progress').textContent='';showError('#send-error','');
   q('#submission-reference').value='';q('#submission-date').value='';
@@ -184,7 +193,10 @@ q('#send-projects').onclick=async e=>{
   e.preventDefault();
   if(busy||importing)return;
   if(!activeSubmission){
-    if(!q('#census-form').reportValidity())return;
+    const badContact=invalidIn(q('#contact-fields'));if(badContact){badContact.reportValidity();return;}
+    if(hasContent(current)&&!addCurrent())return;
+    if(!drafts.length){showError('#census-errors','يرجى إضافة مشروع واحد على الأقل إلى القائمة.');q('#census-errors').scrollIntoView({block:'center'});return;}
+    applyShared();
     const errors=drafts.flatMap((p,i)=>projectErrors(p).map(error=>`المشروع ${fmt(i+1)}: ${error}`));
     if(errors.length){showError('#census-errors',errors.join('\n'));q('#census-errors').scrollIntoView({block:'center'});return;}
     activeReference??=crypto.randomUUID();q('#submission-reference').value=activeReference;
@@ -238,11 +250,11 @@ q('#excel-file').onchange=async e=>{
   toggleImportLock(true);q('#import-progress').hidden=false;q('#import-progress').textContent='جارٍ قراءة الملف وتوزيع بيانات المشاريع…';
   try{
     const Excel=await loadExcel();const workbook=new Excel.Workbook();await workbook.xlsx.load(await file.arrayBuffer());
-    const result=importWorkbook(workbook,drafts[0]||{});
-    const existing=drafts.filter(p=>Object.keys(labels).some(k=>!contactKeys.includes(k)&&!['status','completionPercent'].includes(k)&&String(p[k]??'').trim())||p.status!=='لم يبدأ'||Number(p.completionPercent)!==0);
-    drafts=[...existing,...result.records.map(p=>({...p,uid:crypto.randomUUID()}))];activeReference=null;drawDrafts();
+    const result=importWorkbook(workbook,{...shared});
+    const first=result.records[0]||{};contactKeys.forEach(k=>{if(!String(shared[k]||'').trim())shared[k]=String(first[k]??'');});
+    drafts=[...drafts,...result.records.map(p=>({...p,uid:crypto.randomUUID()}))];applyShared();activeReference=null;drawDrafts();
     const box=q('#import-result');box.replaceChildren();box.hidden=false;
-    const title=document.createElement('p');title.textContent=`تمت قراءة «${file.name}» وإضافة ${fmt(result.records.length)} مشروعاً إلى النموذج وجميع أقسامه. يرجى المراجعة قبل الإرسال.`;box.append(title);
+    const title=document.createElement('p');title.textContent=`تمت قراءة «${file.name}» وإضافة ${fmt(result.records.length)} مشروعاً إلى القائمة. يرجى المراجعة قبل الإرسال.`;box.append(title);
     if(result.warnings.length){
       const details=document.createElement('details');details.open=true;const summary=document.createElement('summary');summary.textContent=`${fmt(result.warnings.length)} صفاً يحتاج إلى استكمال أو تصحيح`;
       const list=document.createElement('ul');for(const w of result.warnings){const li=document.createElement('li');li.textContent=`${w.sheet} — الصف ${fmt(w.row)}: ${w.errors.join(' ')}`;list.append(li);}details.append(summary,list);box.append(details);
@@ -264,4 +276,4 @@ q('#download-template').onclick=async()=>{
   }catch{showError('#import-error','تعذر تنزيل القالب. يرجى إعادة المحاولة.');}
   finally{toggleImportLock(false);}
 };
-drafts=[newDraft()];drawDrafts();loadSession();loadSheetStatus().catch(()=>{});
+drafts=[];current=newDraft();drawDrafts();loadSession();loadSheetStatus().catch(()=>{});
